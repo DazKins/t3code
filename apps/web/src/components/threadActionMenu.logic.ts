@@ -16,6 +16,7 @@ export type ThreadActionMenuId =
   | "unpin"
   | "settle"
   | "unsettle"
+  | "prompt-suggestions"
   | "auto-settle"
   | "auto-settle:enabled"
   | "auto-settle:disabled"
@@ -119,6 +120,7 @@ export interface ThreadActionMenuState {
   readonly branch: string | null;
   readonly isPinned: boolean;
   readonly isSettled: boolean;
+  readonly promptSuggestionsEnabled?: boolean | undefined;
   readonly autoSettleEnabled: boolean;
   readonly isSnoozed: boolean;
   readonly canSnoozeNow: boolean;
@@ -182,8 +184,8 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
 }
 
 /**
- * The server marks unread against the latest run's completion, but a stopped run and a scheduled
- * check that said nothing never read as unread, so neither can be marked unread.
+ * A stopped run and a scheduled check that said nothing have no result of their own to mark
+ * unread, so the menus leave the action out after one.
  */
 export function canMarkLatestRunUnread(
   run: { readonly status: string; readonly completedAt?: string | null } | null | undefined,
@@ -661,6 +663,15 @@ export function buildThreadActionMenuItems(
           },
         ]
       : []),
+    ...(state.promptSuggestionsEnabled === undefined
+      ? []
+      : [
+          {
+            id: "prompt-suggestions" as const,
+            label: resolve(msg("Suggest next prompt")),
+            checked: state.promptSuggestionsEnabled,
+          },
+        ]),
     ...(state.supports.autoSettleOptOut
       ? [
           {

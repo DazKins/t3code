@@ -58,7 +58,7 @@ Mobile keeps local copies of draft attachments so you can preview them and queue
 ## Custom models and defaults
 
 - **Remembered defaults**: T3 Code remembers your last provider, model, and options for new threads. A project's configured model overrides this. Leaving reasoning level or service tier unset uses the provider's default.
-- **Custom models**: Add unlisted models in **Settings → Providers → Models** (web and desktop; not supported for Antigravity, which uses its account catalog).
+- **Custom models**: Add unlisted models under **Models** on a provider's page in **Settings → Providers** (not supported for Antigravity, which uses its account catalog).
 - **Rename a built-in model across all clients**: Add an entry in the server's `userdata/settings.json`:
 
 ```json
@@ -74,8 +74,8 @@ Mobile keeps local copies of draft attachments so you can preview them and queue
 
 ## Quote an assistant response
 
-- **Web and desktop**: Select text in an assistant message or an expanded proposed plan and click **Cite** in the toolbar next to the selection. Click the pencil on the chip to add or edit a comment; click the chip to jump back to the source.
-- **Mobile**: Long-press an assistant response or proposed plan, select text, and tap **Cite**. Tap a quote chip to edit its comment, remove it, or jump to the source.
+- **Web and desktop**: Select text in an assistant message, an HTML preview in the chat or an expanded proposed plan and click **Cite** in the toolbar next to the selection. Click the pencil on the chip to add or edit a comment; click the chip to jump back to the source.
+- **Mobile**: Long-press an assistant response or proposed plan, select text, and tap **Cite**. In an HTML preview in the chat, select text and tap the **Cite** button that appears. Tap a quote chip to edit its comment, remove it, or jump to the source.
 
 Quoted text and comments count toward the message length limit and are preserved across copy/paste and [stashed prompts](#prompt-stash).
 
@@ -85,7 +85,11 @@ On web and desktop, press `ArrowUp` in an empty composer to recall earlier promp
 
 ## Suggested next prompt
 
-After a turn completes, the empty composer shows a predicted next message (tab complete) for providers that support it. It is on by default. Turn it off in **Settings → Threads → Suggest next prompt** (web and desktop). Each environment keeps its own setting.
+After a turn completes, the empty composer shows a predicted next message (tab complete) for providers that support it. Suggestions are on by default.
+
+To turn suggestions off for one conversation, open the menu beside the thread title and uncheck **Suggest next prompt**. On mobile, long-press the thread in the list. Use the same menu to turn suggestions back on. The choice follows the thread across devices.
+
+**Settings → Threads → Suggest next prompt** controls the whole environment. When it’s off, the thread menu hides the option and remembers which threads you turned off.
 
 - Press `Tab` or `Right Arrow` to accept or `Escape` to dismiss. On mobile, type a space in the empty composer to accept.
 - Each suggestion uses one cached request against your plan's usage. Predictions never run tools.
@@ -134,8 +138,9 @@ your environment isn't reachable over HTTPS or on this computer, OpenRouter show
 back into T3 Code instead.
 
 **Local model** reads replies on your selected environment, so the text never leaves it.
-Download a model once from the same settings page, where you can search models and filter them by
-language. The list starts filtered to your language, so clear the filter to see every model.
+Download a model once from the same settings page. After a T3 Code update, the first playback
+may need an internet connection to update the speech engine. It reuses your downloaded models.
+The list starts filtered to your language, so clear the filter to see every model.
 Kokoro (about 220 MB) is the default, with natural English voices plus Spanish, French, Hindi,
 Italian, and Portuguese. Qwen3-TTS 1.7B (about 2.8 GB) sounds the most natural and reads numbers
 and units best in ten languages, but needs a GPU and about 7 GB of memory; Qwen3-TTS 0.6B (about

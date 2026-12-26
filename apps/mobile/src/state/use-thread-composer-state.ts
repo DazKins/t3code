@@ -29,6 +29,7 @@ import {
   announcedRun,
   isDetailBehindShell,
   offeredPromptSuggestion,
+  promptSuggestionsEnabled,
 } from "@t3tools/client-runtime/state/thread-activity-announcement";
 import { orchestrationEnvironment } from "./orchestration";
 import { useEnvironmentQuery } from "./query";
@@ -99,6 +100,7 @@ import {
   insertComposerDraftContext,
   clearComposerDraft,
   clearComposerDraftContent,
+  flushComposerDrafts,
   composerContextImportsAtom,
   getComposerDraftSnapshot,
   isFreshSessionPending,
@@ -533,7 +535,7 @@ export function useThreadComposerState(input: {
   // Older servers decode the missing setting as false, so true also proves the method exists.
   const latestRun = selectedThread?.latestRun ?? null;
   const promptSuggestionQuery = useEnvironmentQuery(
-    selectedThread && latestRun !== null && serverConfig?.settings.promptSuggestionsEnabled === true
+    selectedThread && latestRun !== null && promptSuggestionsEnabled(serverConfig, selectedThread)
       ? orchestrationEnvironment.v2.promptSuggestion({
           environmentId: selectedThread.environmentId,
           input: { threadId: selectedThread.id },
@@ -1015,6 +1017,10 @@ export function useThreadComposerState(input: {
       () => {
         // A toggle made while this send was in flight belongs to the next message.
         if (keptFullHistory) setKeepFullHistory(threadKey, false);
+        // The outbox now holds the message; a kill before the debounced save would bring the draft back.
+        void flushComposerDrafts().catch((error) => {
+          console.warn("[composer-drafts] failed to persist a sent draft", error);
+        });
         scheduleUnusedComposerAttachmentCleanup(attachments);
       },
       (error: unknown) => {

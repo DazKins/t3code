@@ -1,3 +1,4 @@
+import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
 import { ThreadGroupTint } from "./ThreadGroupEditSheet.tsx";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { issueChoiceLabels } from "@t3tools/client-runtime/issue-presentation";
@@ -10,6 +11,7 @@ import {
   workingDurationShownMs,
 } from "@t3tools/client-runtime/state/models";
 import { threadCanChangeProject } from "@t3tools/client-runtime/state/peerLinks";
+import { canTogglePromptSuggestions } from "@t3tools/client-runtime/state/thread-activity-announcement";
 import { canMarkThreadUnread } from "@t3tools/client-runtime/state/thread-selection";
 import type {
   EnvironmentProject,
@@ -58,6 +60,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
 import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
+import { themeColorWithAlpha } from "@t3tools/shared/mobileTheme";
 import { findSearchTokenRanges, splitSearchText } from "@t3tools/shared/paletteSearch";
 import { msg, type Msg } from "gt-i18n";
 import { sameProjects } from "@t3tools/client-runtime/state/project-grouping";
@@ -375,6 +378,7 @@ export function themeRowStyles(theme: Theme) {
 /** What a row reads beyond its list item; rows re-render when any of it changes. */
 export interface ThreadRowContext {
   readonly project: EnvironmentProject | null;
+  readonly projectDisplayName: string | null;
   /** Projects whose icons the row tries, in order, when its own checkout has none. */
   readonly projectIconFallbacks: ReadonlyArray<EnvironmentProject> | undefined;
   readonly canOperate: boolean;
@@ -416,16 +420,6 @@ function threadRowContextsEqual(left: ThreadRowContext, right: ThreadRowContext)
       : left[key] === right[key],
   );
 }
-
-export const ENVIRONMENT_MACHINE_SYMBOLS: Record<EnvironmentMachineKind, string> = {
-  server: "server.rack",
-  cloud: "cloud",
-  linux: "terminal",
-  desktop: "desktopcomputer",
-  laptop: "laptopcomputer",
-  "mac-mini": "macmini",
-  "mac-studio": "macstudio",
-};
 
 const TRIAGE_ACTION_IDS = new Set(["select", "settle", "snooze", "unsettle", "unsnooze"]);
 
@@ -566,7 +560,7 @@ function preloadRowIcons(theme: Theme, tone: ThreadRowTone) {
       size: 12,
       color,
     })),
-    ...Object.values(ENVIRONMENT_MACHINE_SYMBOLS).map((name) => ({
+    ...Object.values(MACHINE_SYMBOLS).map((name) => ({
       name,
       size: 13,
       color: tone.tertiary,
@@ -722,6 +716,7 @@ function filterMenu(entries: ReadonlyArray<MenuEntry>, keep: (id: string) => boo
 type CardContext = Pick<
   ThreadRowContext,
   | "project"
+  | "projectDisplayName"
   | "projectIconFallbacks"
   | "environmentLabel"
   | "machine"
@@ -796,6 +791,7 @@ function slimIssuesContent(
     environmentId: thread.environmentId,
     title: thread.title,
     project: null,
+    projectDisplayName: null,
     branch: null,
     issues: thread.issues,
     issueAction,
@@ -871,9 +867,10 @@ export function threadCardLines(props: ThreadCardProps, theme: Theme, m: Message
                 faviconPath: project.faviconPath,
                 projectIcon: project.projectIcon,
               },
+        projectDisplayName: context.projectDisplayName,
         projectIconFallbacks: context.projectIconFallbacks,
         branch: thread.branch,
-        isWorktree: Boolean(thread.worktreePath?.trim()),
+        isWorktree: !project?.isScratch && Boolean(thread.worktreePath?.trim()),
         issues: thread.issues,
         issueAction: live?.onOpenIssues,
         pr:
@@ -1142,7 +1139,7 @@ function defaultThreadCard(
           <View layout={ENV_ROW_LAYOUT}>
             {context.machine === undefined ? null : (
               <Icon
-                name={ENVIRONMENT_MACHINE_SYMBOLS[context.machine]}
+                name={MACHINE_SYMBOLS[context.machine]}
                 size={13}
                 color={tone.tertiary}
                 opacity={fadeOpacity}
@@ -1373,6 +1370,9 @@ function ThreadListRowView(props: ThreadRowData) {
       case "unpin":
         void Actions.unpinThread(thread);
         return;
+      case "prompt-suggestions":
+        void Actions.setThreadPromptSuggestions(thread, !!thread.promptSuggestionsDisabled);
+        return;
       case "auto-settle:enabled":
         void Actions.setThreadAutoSettle(thread, true);
         return;
@@ -1517,6 +1517,7 @@ function ThreadListRowView(props: ThreadRowData) {
         thread.worktreePath !== null &&
         project?.isScratch === true &&
         config?.environment.capabilities.threadProjectFromScratch === true,
+      canToggleSuggestions: canOperate && canTogglePromptSuggestions(config),
       canGroupThreads,
       threadGroups,
       resolve: m,
@@ -1581,7 +1582,7 @@ function ThreadListRowView(props: ThreadRowData) {
         style={{
           cornerRadius: matchProjectIcon ? PROJECT_ICON_SIZE / 2 : 11,
           background: multiSelected ? theme.primary : undefined,
-          borderColor: multiSelected ? theme.primary : theme.variables["--color-secondary-border"],
+          borderColor: multiSelected ? theme.primary : themeColorWithAlpha(theme.foreground, 0.55),
         }}
       >
         {multiSelected ? <Icon name="checkmark" size={12} color={theme.primaryForeground} /> : null}
@@ -2006,6 +2007,7 @@ function threadRowMenu(input: {
   readonly canMoveWorkspace: boolean;
   readonly canContinueElsewhere: boolean;
   readonly canTurnIntoProject: boolean;
+  readonly canToggleSuggestions: boolean;
   readonly canGroupThreads: boolean;
   readonly threadGroups: ReadonlyArray<ThreadGroup>;
   readonly resolve: MessageResolver;
@@ -2195,7 +2197,16 @@ function threadRowMenu(input: {
     handOff,
     destructive: [DELETE],
   };
-  const trailingWithArchive = [...copy, ...autoSettle, ARCHIVE];
+  const promptSuggestions: RowMenuAction[] = input.canToggleSuggestions
+    ? [
+        {
+          id: "prompt-suggestions",
+          title: m(msg("Suggest next prompt")),
+          on: !thread.promptSuggestionsDisabled,
+        },
+      ]
+    : [];
+  const trailingWithArchive = [...copy, ...promptSuggestions, ...autoSettle, ARCHIVE];
   const layout = (parts: Parameters<typeof layoutThreadListRowMenuActions<RowMenuAction>>[0]) =>
     layoutThreadListRowMenuActions<RowMenuAction>(parts, m).map(toMenuEntry);
   if (input.snoozed) {
