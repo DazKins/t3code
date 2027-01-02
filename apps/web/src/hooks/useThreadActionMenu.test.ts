@@ -59,8 +59,11 @@ vi.mock("../state/session", () => ({
   readEnvironmentScopeDenied: (environmentId: string) => !state.granted.has(environmentId),
 }));
 vi.mock("../state/entities", () => ({
-  readEnvironmentServerConfigLoaded: () => true,
-  readEnvironmentSupportsAutoSettleOptOut: () => true,
+  readEnvironmentCaptainsEnabled: () => false,
+  readEnvironmentServerConfig: () => ({
+    environment: { capabilities: { threadPromptSuggestions: true, threadAutoSettleOptOut: true } },
+    settings: { promptSuggestionsEnabled: true },
+  }),
   readThreadShell: () => ({
     id: "thread",
     environmentId: "secondary",
@@ -111,10 +114,13 @@ vi.mock("../sidebarProjectGrouping", () => ({
   buildPhysicalToLogicalProjectKeyMap: () => new Map(),
 }));
 vi.mock("../uiStateStore", () => ({
-  useUiStateStore: (select: (store: unknown) => unknown) =>
-    select({
-      markThreadUnread: () => recordEffect("mark-unread"),
-    }),
+  useUiStateStore: Object.assign(
+    (select: (store: unknown) => unknown) =>
+      select({
+        markThreadUnread: () => recordEffect("mark-unread"),
+      }),
+    { getState: () => ({ threadLastVisitedAtById: {} }) },
+  ),
 }));
 vi.mock("../components/ui/toast", () => ({
   stackedThreadToast: (toast: unknown) => toast,
@@ -141,6 +147,10 @@ vi.mock("./useSettings", () => ({
       confirmThreadArchive: true,
       timestampFormat: "12-hour",
     }),
+}));
+vi.mock("./useMoveToCaptain", () => ({
+  readCaptainsFor: () => [],
+  useMoveToCaptain: () => vi.fn(),
 }));
 vi.mock("./useThreadActions", () => ({
   canTurnThreadIntoProject: () => false,
@@ -192,16 +202,19 @@ beforeEach(() => {
 });
 
 describe("thread menu permissions", () => {
-  it.each(["delete"] as const)("%s rechecks after the native menu closes", async (action) => {
-    state.granted.add("secondary");
-    const choice = deferred<ThreadActionMenuId | null>();
-    state.show.mockReturnValue(choice.promise);
-    createMenu().openMenu(position);
-    state.granted.delete("secondary");
-    choice.resolve(action);
-    await state.completed.promise;
-    expect(state.effects).toEqual([]);
-  });
+  it.each(["delete", "prompt-suggestions"] as const)(
+    "%s rechecks after the menu closes",
+    async (action) => {
+      state.granted.add("secondary");
+      const choice = deferred<ThreadActionMenuId | null>();
+      state.show.mockReturnValue(choice.promise);
+      createMenu().openMenu(position);
+      state.granted.delete("secondary");
+      choice.resolve(action);
+      await state.completed.promise;
+      expect(state.effects).toEqual([]);
+    },
+  );
 });
 
 describe("thread menu settle", () => {

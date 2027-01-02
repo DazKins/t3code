@@ -5,7 +5,11 @@ import {
   useSetThreadGroups,
 } from "../components/ThreadGroupDialog";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import {
+  scopedThreadKey,
+  scopeProjectRef,
+  scopeThreadRef,
+} from "@t3tools/client-runtime/environment";
 import { requestCustomSnooze } from "../components/customSnoozeDialogStore";
 import { openGuestShareDialog } from "../components/chat/guestShareDialogState";
 import {
@@ -14,6 +18,7 @@ import {
   settlePromise,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { canTogglePromptSuggestions } from "@t3tools/client-runtime/state/thread-activity-announcement";
 import { canSnooze, effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -45,8 +50,8 @@ import { threadEnvironment } from "../state/threads";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import { readEnvironmentScope } from "../state/session";
 import {
-  readEnvironmentServerConfigLoaded,
-  readEnvironmentSupportsAutoSettleOptOut,
+  readEnvironmentServerConfig,
+  readEnvironmentCaptainsEnabled,
   readProjects,
   readThreadShell,
 } from "../state/entities";
@@ -61,8 +66,18 @@ import {
 } from "@t3tools/client-runtime/state/project-grouping";
 import { buildPhysicalToLogicalProjectKeyMap } from "../sidebarProjectGrouping";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { hasUnseenCompletion } from "@t3tools/client-runtime/state/thread-status";
+import { useUiStateStore } from "../uiStateStore";
 import { useCopyToClipboard } from "./useCopyToClipboard";
-import { useNewThreadHandler } from "./useHandleNewThread";
+import { type NewThreadHandler, useNewThreadHandler } from "./useHandleNewThread";
+import {
+  canRemoveFromCaptain,
+  captainMenuState,
+  captainOfMenu,
+} from "@t3tools/client-runtime/state/captain";
+import { readCaptainsFor, useMoveToCaptain } from "./useMoveToCaptain";
+import { useSetThreadCaptain } from "./useSetThreadCaptain";
 import { useClientSettings } from "./useSettings";
 import { canTurnThreadIntoProject, useThreadActions } from "./useThreadActions";
 
@@ -76,8 +91,28 @@ function failureToast(title: string, error: unknown, m: M) {
   );
 }
 
+export async function newThreadOnBranch(
+  thread: EnvironmentThreadShell,
+  handleNewThread: NewThreadHandler,
+  m: M,
+) {
+  const result = await settlePromise(() =>
+    handleNewThread(scopeProjectRef(thread.environmentId, thread.projectId), {
+      branch: thread.branch,
+      worktreePath: thread.worktreePath,
+      envMode: thread.worktreePath ? "worktree" : "local",
+      startFromOrigin: false,
+      environmentSelection: "manual",
+    }),
+  );
+  if (result._tag === "Failure") {
+    failureToast(m(msg("Could not create thread")), squashAtomCommandFailure(result), m);
+  }
+}
+
 export function useThreadActionMenu(input: {
   readonly threadRef: ScopedThreadRef | null;
+  /** Null where the caller has no project at hand; the thread's own is then looked up. */
   readonly projectCwd: string | null;
   /** Omitted where no inline title editor is rendered; the rename item is then disabled. */
   readonly onStartRename?: (() => void) | undefined;
@@ -105,6 +140,11 @@ export function useThreadActionMenu(input: {
     turnThreadIntoProject,
   } = useThreadActions();
   const setThreadGroups = useSetThreadGroups();
+  const updateMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
+    reportFailure: false,
+  });
+  const setThreadCaptain = useSetThreadCaptain();
+  const moveToCaptain = useMoveToCaptain();
   const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
     reportFailure: false,
   });
@@ -134,10 +174,11 @@ export function useThreadActionMenu(input: {
     const thread = readThreadShell(threadRef);
     if (!thread) return null;
     const now = new Date();
-    const configLoaded = readEnvironmentServerConfigLoaded(threadRef.environmentId);
+    const config = readEnvironmentServerConfig(threadRef.environmentId);
+    const configLoaded = config !== undefined;
     const supports = {
       settlement: configLoaded,
-      autoSettleOptOut: readEnvironmentSupportsAutoSettleOptOut(threadRef.environmentId),
+      autoSettleOptOut: config?.environment.capabilities.threadAutoSettleOptOut === true,
       snooze: configLoaded,
       pinning: configLoaded,
       titleRegeneration: configLoaded,
@@ -145,11 +186,27 @@ export function useThreadActionMenu(input: {
     const isRegeneratingTitle = thread.titleRegeneration != null;
     const snoozePresets = resolveSnoozePresets(now, timestampFormat, threadRef.environmentId, m);
     const groups = joinableGroups([thread]);
+    const parentThreadId = thread.lineage.parentThreadId;
+    const captainThreadId =
+      parentThreadId != null &&
+      canRemoveFromCaptain(thread.source, parentThreadId) &&
+      readThreadShell(scopeThreadRef(threadRef.environmentId, parentThreadId))?.captain
+        ? parentThreadId
+        : null;
+    const canOperate = readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope);
+    // Server visits override local watermarks, including mark-unread rewinds.
+    const lastVisitedAt =
+      thread.lastVisitedAt === undefined
+        ? useUiStateStore.getState().threadLastVisitedAtById[scopedThreadKey(threadRef)]
+        : (thread.lastVisitedAt ?? undefined);
+    const canToggleUnread =
+      !hasUnseenCompletion({ ...thread, lastVisitedAt }) &&
+      (thread.lastVisitedAt === undefined || canOperate);
     // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
     const wasPoppedOut = isThreadPoppedOut(threadRef);
     const items = buildThreadActionMenuItems(
       {
-        canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
+        canOperate,
         canTriage: threadTriagePermitted(threadRef.environmentId),
         canFind: onFind !== undefined,
         // With Labs off, an open window still offers its way back.
@@ -157,15 +214,22 @@ export function useThreadActionMenu(input: {
         isPoppedOut: wasPoppedOut,
         canRename: onStartRename !== undefined,
         ...(groups ? { grouped: !!thread.group, groups } : {}),
+        captain: captainMenuState(thread, readEnvironmentCaptainsEnabled(thread.environmentId)),
+        captains: readCaptainsFor([thread]),
+        canLeaveCaptain: captainThreadId !== null,
         branch: thread.branch ?? null,
         isPinned: thread.pinnedAt != null,
         isSettled: supports.settlement && thread.settledOverride === "settled",
+        promptSuggestionsEnabled: canTogglePromptSuggestions(config)
+          ? !thread.promptSuggestionsDisabled
+          : undefined,
         autoSettleEnabled: thread.autoSettleDisabledAt == null,
         isSnoozed: supports.snooze && effectiveSnoozed(thread, { now: now.toISOString() }),
         canSnoozeNow: canSnooze(thread, { now: now.toISOString() }),
         isRegeneratingTitle,
         isRunning: !threadRuntimeCanArchive(thread.runtime),
         hasCompletedRun: canMarkLatestRunUnread(thread.latestRun, thread.source),
+        canToggleUnread,
         supports,
         snoozePresets,
         canShareWithGuest,
@@ -217,6 +281,11 @@ export function useThreadActionMenu(input: {
         if (group) void setThreadGroups([{ thread, group }]);
         return;
       }
+      if (action.startsWith("captain:")) {
+        const captain = captainOfMenu(action, readCaptainsFor([thread]));
+        if (captain) moveToCaptain([threadRef], { to: captain.id });
+        return;
+      }
       const reportFailure = async (
         title: string,
         run: () => Promise<AtomCommandResult<unknown, unknown>>,
@@ -232,6 +301,13 @@ export function useThreadActionMenu(input: {
           return;
         case "ungroup":
           void setThreadGroups(ungrouped([thread]));
+          return;
+        case "make-captain":
+        case "end-captain":
+          void setThreadCaptain(threadRef, action === "make-captain");
+          return;
+        case "leave-captain":
+          if (captainThreadId !== null) moveToCaptain([threadRef], { from: captainThreadId });
           return;
         case "find":
           onFind?.(threadRef);
@@ -270,20 +346,8 @@ export function useThreadActionMenu(input: {
           });
           return;
         }
-        case "new-thread-on-branch": {
-          const result = await settlePromise(() =>
-            handleNewThread(scopeProjectRef(threadRef.environmentId, thread.projectId), {
-              branch: thread.branch,
-              worktreePath: thread.worktreePath,
-              envMode: thread.worktreePath ? "worktree" : "local",
-              startFromOrigin: false,
-            }),
-          );
-          if (result._tag === "Failure") {
-            failureToast(m(msg("Could not create thread")), squashAtomCommandFailure(result), m);
-          }
-          return;
-        }
+        case "new-thread-on-branch":
+          return newThreadOnBranch(thread, handleNewThread, m);
         case "settle":
           if (settleAndAdvance(threadRef)) return;
           await reportFailure(m(msg("Failed to settle thread")), () => settleThread(threadRef));
@@ -305,6 +369,17 @@ export function useThreadActionMenu(input: {
           );
           return;
         }
+        case "prompt-suggestions":
+          await reportFailure(m(msg("The settings could not be saved.")), () =>
+            updateMetadata({
+              environmentId: threadRef.environmentId,
+              input: {
+                threadId: thread.id,
+                promptSuggestionsDisabled: !thread.promptSuggestionsDisabled,
+              },
+            }),
+          );
+          return;
         case "auto-settle:enabled":
         case "auto-settle:disabled":
           await reportFailure(m(msg("Failed to update auto-settle")), () =>
@@ -358,7 +433,14 @@ export function useThreadActionMenu(input: {
           return;
         }
         case "copy-path": {
-          const workspacePath = thread.worktreePath ?? projectCwd;
+          const workspacePath =
+            thread.worktreePath ??
+            projectCwd ??
+            readProjects().find(
+              (candidate) =>
+                candidate.environmentId === thread.environmentId &&
+                candidate.id === thread.projectId,
+            )?.workspaceRoot;
           if (!workspacePath) {
             toastManager.add(
               stackedThreadToast({
@@ -437,7 +519,7 @@ export function useThreadActionMenu(input: {
           return;
       }
     };
-    return { items, run };
+    return { items, run, canToggleUnread };
   };
 
   const openMenu = (position: { x: number; y: number }, source?: ContextMenuSource) => {
